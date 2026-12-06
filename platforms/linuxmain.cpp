@@ -1,7 +1,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include "ugui/svggui_platform.h"
-#include "ulib/image.h"
+#include "usvg/image.h"
 #include "ulib/fileutil.h"
 #include "ulib/stringutil.h"
 #include "ulib/platformutil.h"

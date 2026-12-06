@@ -33,9 +33,9 @@ INC = . .. ../nanovgXC/src ../nanovgXC/glad
 INCSYS = ../pugixml/src ../stb
 DEFS = PUGIXML_NO_XPATH PUGIXML_NO_EXCEPTIONS NO_MINIZ NO_PAINTER_SW NO_PAINTER_SWU
 
-# fonts embedded as C arrays (see ulib/make/embed.mk)
-EMBED = ../usvg/test/Roboto-Regular.ttf example/RobotoMono-Regular.ttf
-include ../ulib/make/embed.mk
+# fonts embedded as C arrays (see example/embed.mk)
+EMBED = example/Roboto-Regular.ttf example/RobotoMono-Regular.ttf
+include example/embed.mk
 
 GLFW ?= 0
 ifneq ($(GLFW), 0)

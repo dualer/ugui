@@ -53,7 +53,7 @@
 // SVG and CSS for GUI
 #include "ugui/theme.cpp"
 
-// fonts, generated from .ttf by ulib/bin2c.c (see EMBED in Makefile)
+// fonts, generated from .ttf by example/bin2c.c (see EMBED in Makefile)
 #include "Roboto-Regular.inl"
 #include "RobotoMono-Regular.inl"
 

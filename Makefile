@@ -1,4 +1,13 @@
-# simple C/C++ makefile
+# ugui example; uses shared Makefile fragments from ulib/make
+
+# if source contains ../ paths, this should be the <current> directory; if ../../, <parent>/<current>; etc.
+# - this ensures object files remain under build directory
+TOPDIR = ugui
+MARCH = -march=native
+EXCEPTIONS = 0
+WARN_FLAGS = -Wshadow
+
+include ../ulib/make/shared.mk
 
 TARGET = uguitest
 SOURCES = \
@@ -20,16 +29,13 @@ SOURCES = \
   uidriver.cpp \
   example/example.cpp
 
-# if source contains ../ paths, this should be the <current> directory; if ../../, <parent>/<current>; etc.
-# - this ensures object files remain under build directory
-TOPDIR = ugui
-
 INC = . .. ../nanovgXC/src ../nanovgXC/glad
 INCSYS = ../pugixml/src ../stb
 DEFS = PUGIXML_NO_XPATH PUGIXML_NO_EXCEPTIONS NO_MINIZ NO_PAINTER_SW NO_PAINTER_SWU
 
-# fonts embedded as C arrays (see Makefile.unix)
+# fonts embedded as C arrays (see ulib/make/embed.mk)
 EMBED = ../usvg/test/Roboto-Regular.ttf example/RobotoMono-Regular.ttf
+include ../ulib/make/embed.mk
 
 GLFW ?= 0
 ifneq ($(GLFW), 0)
@@ -44,7 +50,7 @@ else
   DEFS += SDL_FINGER_NORMALIZED
 endif
 
-ifneq ($(windir),)
+ifeq ($(OS),Windows_NT)
 # Windows
 
 SOURCES += ../nanovgXC/glad/glad.c
@@ -73,7 +79,7 @@ LIBS = \
 RESOURCES =
 FORCECPP =
 
-include Makefile.msvc
+include ../ulib/make/msvc.mk
 
 else
 # Linux
@@ -82,6 +88,6 @@ SOURCES += ../nanovgXC/glad/glad.c
 INCSYS += /usr/include/SDL2
 LIBS = -lpthread -ldl -lGL $(LINUX_LIBS)
 
-include Makefile.unix
+include ../ulib/make/unix.mk
 
 endif

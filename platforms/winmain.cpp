@@ -34,6 +34,9 @@ struct SDL_Window {
   HWND hwnd = NULL;
   HDC hdc = NULL;
   HGLRC glCtx = NULL;
+  HWND auxWnd = NULL;  // GL_SHARED_CTX: hidden window providing DC w/ same pixel format for aux context
+  HDC auxDC = NULL;
+  HGLRC auxCtx = NULL;
   int width = 0, height = 0;  // client size
   void* swPixels = NULL;  // SW framebuffer
   int swWidth = 0, swHeight = 0;
@@ -146,7 +149,6 @@ static void updateKeymods()
   mods |= GetKeyState(VK_RMENU) < 0 ? KMOD_RALT : 0;
   mods |= GetKeyState(VK_LWIN) < 0 ? KMOD_LGUI : 0;
   mods |= GetKeyState(VK_RWIN) < 0 ? KMOD_RGUI : 0;
-  mods |= (GetKeyState(VK_CAPITAL) & 1) ? KMOD_CAPS : 0;  // low order bit set if toggled on
   currKeymod = (SDL_Keymod)mods;
 }
 
@@ -462,10 +464,17 @@ static void processPenInfo(const POINTER_PEN_INFO& ppi, TouchPointState eventtyp
 }
 
 // ideally, we wouldn't process history unless mode is STROKE
+static bool noTouchHistory = false;  // PlatformConfig::NO_TOUCH_HISTORY
+
 static void processPenHistory(UINT32 ptrid)
 {
   UINT32 historycount = MAX_N_POINTERS;
   POINTER_PEN_INFO* ppi = &penPointerInfo[0];
+  if(noTouchHistory) {  // current point only
+    if(GetPointerPenInfo(ptrid, ppi))
+      processPenInfo(*ppi, TouchPointMoved);
+    return;
+  }
   if(GetPointerPenInfoHistory(ptrid, &historycount, ppi)) {
     if(historycount > MAX_N_POINTERS) {
       // need more room ... we want to get all history at once since it's returned newest first!
@@ -503,11 +512,12 @@ static bool processPointerFrame(UINT32 ptrid, TouchPointState eventtype)
         pts.push_back(pt);
       }
       else {  // PT_MOUSE or PT_TOUCHPAD
-        // POINTER_FLAG_FIRSTBUTTON etc. >> 4: 0x1 = left, 0x2 = right, 0x4 = middle; swap right and middle for SDL
-        UINT32 b = (pointerInfo[ii].pointerFlags >> 4) & 0x1F;
-        UINT32 buttons = (b & ~0x6u) | ((b & 0x2) ? SDL_BUTTON_RMASK : 0) | ((b & 0x4) ? SDL_BUTTON_MMASK : 0);
-        notifyMouseEvent(pointerInfo[ii].ptPixelLocation.x, pointerInfo[ii].ptPixelLocation.y,
-            buttons, pointerInfo[ii].dwTime);
+        static UINT32 prevButtons = 0;
+        UINT32 buttons = (pointerInfo[ii].pointerFlags >> 4) & 0x1F;
+        if((buttons & 0x2) != (buttons & 0x4)) { buttons ^= 0x6; }  // swap middle and right btns for SDL
+        notifyTabletEvent(eventtype, pointerInfo[ii].ptPixelLocation.x, pointerInfo[ii].ptPixelLocation.y,
+            1, 0, 0, SDL_TOUCH_MOUSEID, buttons ^ prevButtons, buttons, pointerInfo[ii].dwTime);
+        prevButtons = buttons;
         return true;
       }
     }
@@ -729,8 +739,6 @@ static SDL_Keycode translateKey(WPARAM vk, LPARAM lParam)
     vk = extended ? VK_RCONTROL : VK_LCONTROL;
   else if(vk == VK_MENU)
     vk = extended ? VK_RMENU : VK_LMENU;
-  else if(vk == VK_RETURN && extended)
-    return SDLK_KP_ENTER;
   return vk < 256 ? keyMap[vk] : SDLK_UNKNOWN;
 }
 
@@ -1074,11 +1082,15 @@ static int choosePixelFormat(HDC dc, PIXELFORMATDESCRIPTOR* pfd)
 static HGLRC initWGL(HINSTANCE hinst, PlatformConfig& cfg)
 {
   int nattribs = sizeof(wglPixelAttribs)/sizeof(wglPixelAttribs[0]);
-  wglPixelAttribs[nattribs - 4] = cfg.msaa > 0 ? 1 : 0;  // WGL_SAMPLE_BUFFERS_ARB
-  wglPixelAttribs[nattribs - 2] = cfg.msaa > 0 ? cfg.msaa : 0;  // WGL_SAMPLES_ARB
-
   PIXELFORMATDESCRIPTOR pfd;
-  int pfid = choosePixelFormat(winCtx.hdc, &pfd);
+  int pfid = 0;
+  // if requested MSAA samples aren't available, fall back to 4, 2, then no MSAA
+  for(int msaa : {cfg.msaa, 4, 2, 0}) {
+    if(msaa > cfg.msaa) { continue; }
+    wglPixelAttribs[nattribs - 4] = msaa > 0 ? 1 : 0;  // WGL_SAMPLE_BUFFERS_ARB
+    wglPixelAttribs[nattribs - 2] = msaa > 0 ? msaa : 0;  // WGL_SAMPLES_ARB
+    if((pfid = choosePixelFormat(winCtx.hdc, &pfd))) { break; }
+  }
   if(!pfid || !SetPixelFormat(winCtx.hdc, pfid, &pfd)) { LOGE("SetPixelFormat() failed\n"); return NULL; }
   HGLRC ctx = wglCreateContextAttribsARB(winCtx.hdc, NULL, wglContextAttribs);
   if(!ctx) { LOGE("wglCreateContextAttribsARB() failed\n"); return NULL; }
@@ -1095,7 +1107,14 @@ static HGLRC initWGL(HINSTANCE hinst, PlatformConfig& cfg)
     HGLRC auxCtx = NULL;
     if(auxDC && SetPixelFormat(auxDC, pfid, &pfd))
       auxCtx = wglCreateContextAttribsARB(auxDC, ctx, wglContextAttribs);
-    if(!auxCtx) { LOGE("Failed to create offscreen context\n"); }  // TODO: return auxDC, auxCtx to caller
+    if(!auxCtx) {
+      LOGE("Failed to create offscreen context\n");
+      cfg.flags &= ~PlatformConfig::GL_SHARED_CTX;
+      if(auxWnd) { DestroyWindow(auxWnd); }
+    }
+    else {
+      winCtx.auxWnd = auxWnd;  winCtx.auxDC = auxDC;  winCtx.auxCtx = auxCtx;
+    }
   }
 
   if(cfg.flags & PlatformConfig::GL_VSYNC) {
@@ -1106,28 +1125,12 @@ static HGLRC initWGL(HINSTANCE hinst, PlatformConfig& cfg)
     }
     else {
       int swapint = exts && strstr(exts, "WGL_EXT_swap_control_tear") ? -1 : 1;  // adaptive vsync if avail
+      if(cfg.swapInterval) { swapint = cfg.swapInterval; }
       if(!wglSwapIntervalEXT(swapint))
         LOGE("wglSwapIntervalEXT failed - graphics driver adaptive sync enabled?\n");
     }
   }
   return ctx;
-}
-
-typedef HRESULT (WINAPI *PtrSetProcessDpiAwareness)(int);  // PROCESS_DPI_AWARENESS
-typedef BOOL (WINAPI *PtrSetProcessDpiAwarenessContext)(HANDLE);  // DPI_AWARENESS_CONTEXT
-
-static void setDPIAware()
-{
-  // per-monitor v2 (Win 10 1703+) also scales non-client area and system dialogs
-  HINSTANCE user32 = LoadLibraryA("user32.dll");
-  auto setCtx = user32 ? (PtrSetProcessDpiAwarenessContext)GetProcAddress(user32, "SetProcessDpiAwarenessContext") : NULL;
-  if(setCtx && setCtx((HANDLE)-4))  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-    return;
-  HINSTANCE shcore = LoadLibraryA("shcore.dll");
-  auto setAwareness = shcore ? (PtrSetProcessDpiAwareness)GetProcAddress(shcore, "SetProcessDpiAwareness") : NULL;
-  if(setAwareness && SUCCEEDED(setAwareness(2)))  // PROCESS_PER_MONITOR_DPI_AWARE
-    return;
-  SetProcessDPIAware();
 }
 
 static HWND createMainWindow(HINSTANCE hinst, const wchar_t* title, const RECT& client, DWORD style)
@@ -1141,8 +1144,9 @@ static HWND createMainWindow(HINSTANCE hinst, const wchar_t* title, const RECT& 
 PlatformWindow* platformInit(PlatformConfig& cfg)
 {
   mainThreadId = GetCurrentThreadId();
+  noTouchHistory = cfg.flags & PlatformConfig::NO_TOUCH_HISTORY;
   HINSTANCE hinst = GetModuleHandleW(NULL);
-  setDPIAware();
+  SetProcessDPIAware();  // system DPI aware (no WM_DPICHANGED handling)
   initKeyMap();
   initWMPointer();  // must be called before creating windows
 
@@ -1214,11 +1218,23 @@ PlatformWindow* platformInit(PlatformConfig& cfg)
   return &winCtx;
 }
 
+bool platformMakeSharedGLContextCurrent(bool current)
+{
+  if(!winCtx.auxCtx) { return false; }
+  return current ? wglMakeCurrent(winCtx.auxDC, winCtx.auxCtx) : wglMakeCurrent(NULL, NULL);
+}
+
 void platformShutdown()
 {
   if(winCtx.glCtx) {
     wglMakeCurrent(NULL, NULL);
     wglDeleteContext(winCtx.glCtx);
+  }
+  // shared context must have been released by its thread (platformMakeSharedGLContextCurrent(false))
+  if(winCtx.auxCtx) {
+    wglDeleteContext(winCtx.auxCtx);
+    ReleaseDC(winCtx.auxWnd, winCtx.auxDC);
+    DestroyWindow(winCtx.auxWnd);
   }
   free(winCtx.swPixels);
   if(winCtx.hwnd) {

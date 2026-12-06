@@ -470,6 +470,8 @@ void platformPresent()
 
 WindowPos platformGetWindowPos() { return WindowPos{0, 0, 0, 0, 0, 0}; }
 
+bool platformMakeSharedGLContextCurrent(bool current) { return false; }
+
 void platformShutdown()
 {
   jsSetTimer(-1);

@@ -8,6 +8,7 @@ import java.io.File;
 import androidx.core.content.FileProvider;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
@@ -17,6 +18,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
 import android.graphics.Rect;
+import android.view.DisplayCutout;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -54,7 +56,7 @@ class MainLib
   public static native void onLowMemory();
   public static native void windowFocusChanged(boolean hasFocus);
   public static native void touchEvent(int toolType, int ptrId, int action, int t,
-      float x, float y, float p, float major, float minor);
+      float x, float y, float p, float major, float minor, boolean historical);
   public static native void scrollEvent(float dx, float dy);
   public static native void keyEvent(int keycode, int action);
   public static native void charInput(int c, int newCursorPosition);
@@ -71,6 +73,17 @@ class MainView extends SurfaceView implements SurfaceHolder.Callback
   {
     super(context);
     getHolder().addCallback(this);
+    // insets can change w/o surface size changing (e.g. on fold/unfold)
+    if(Build.VERSION.SDK_INT >= 23) {
+      setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+        @Override
+        public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+          if(getHolder().getSurface().isValid())
+            sendSurfaceChanged(getWidth(), getHeight(), insets);
+          return v.onApplyWindowInsets(insets);
+        }
+      });
+    }
   }
 
   // SurfaceHolder.Callback
@@ -85,12 +98,19 @@ class MainView extends SurfaceView implements SurfaceHolder.Callback
   @Override
   public void surfaceChanged(SurfaceHolder holder, int format, int w, int h)
   {
+    sendSurfaceChanged(w, h, Build.VERSION.SDK_INT >= 23 ? getRootWindowInsets() : null);
+  }
+
+  private void sendSurfaceChanged(int w, int h, WindowInsets insets)
+  {
     int top = 0, bottom = 0;
-    if(Build.VERSION.SDK_INT >= 23) {
-      WindowInsets insets = getRootWindowInsets();
-      if(insets != null) {
-        top = insets.getSystemWindowInsetTop();
-        bottom = insets.getSystemWindowInsetBottom();
+    if(insets != null) {
+      top = insets.getSystemWindowInsetTop();
+      bottom = insets.getSystemWindowInsetBottom();
+      if(Build.VERSION.SDK_INT >= 28) {
+        DisplayCutout cutout = insets.getDisplayCutout();
+        if(cutout != null)
+          top = Math.max(top, cutout.getSafeInsetTop());
       }
     }
     MainLib.surfaceChanged(w, h, top, bottom);
@@ -106,7 +126,7 @@ class MainView extends SurfaceView implements SurfaceHolder.Callback
         || event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE;
   }
 
-  private void sendTouchEvent(MotionEvent event, int action, int i, long tt, float x, float y, float p)
+  private void sendTouchEvent(MotionEvent event, int action, int i, long tt, float x, float y, float p, boolean hist)
   {
     int t = (int)(tt % Integer.MAX_VALUE);
     int tool = event.getToolType(i);
@@ -114,10 +134,10 @@ class MainView extends SurfaceView implements SurfaceHolder.Callback
     switch(tool) {
     case MotionEvent.TOOL_TYPE_STYLUS:
     case MotionEvent.TOOL_TYPE_ERASER:
-      MainLib.touchEvent(tool, penBtnPressed || event.getButtonState() != 0 ? 4 : 0, action, t, x, y, p, 0, 0);
+      MainLib.touchEvent(tool, penBtnPressed || event.getButtonState() != 0 ? 4 : 0, action, t, x, y, p, 0, 0, hist);
       break;
     default:
-      MainLib.touchEvent(tool, event.getPointerId(i), action, t, x, y, p, event.getTouchMajor(i), event.getTouchMinor(i));
+      MainLib.touchEvent(tool, event.getPointerId(i), action, t, x, y, p, event.getTouchMajor(i), event.getTouchMinor(i), hist);
     }
     if(action == MotionEvent.ACTION_UP)
       penBtnPressed = false;
@@ -136,7 +156,7 @@ class MainView extends SurfaceView implements SurfaceHolder.Callback
       return;
     int t = (int)(event.getEventTime() % Integer.MAX_VALUE);
     MainLib.touchEvent(MotionEvent.TOOL_TYPE_MOUSE, ptrId, action == MotionEvent.ACTION_HOVER_MOVE ?
-        MotionEvent.ACTION_MOVE : action, t, event.getX(0), event.getY(0), 1.0f, 0, 0);
+        MotionEvent.ACTION_MOVE : action, t, event.getX(0), event.getY(0), 1.0f, 0, 0, false);
   }
 
   // Ref: http://developer.android.com/training/gestures/multi.html
@@ -158,11 +178,11 @@ class MainView extends SurfaceView implements SurfaceHolder.Callback
       for(j = 0; j < event.getHistorySize(); j++) {
         for(i = 0; i < pointerCount; i++) {
           sendTouchEvent(event, action, i, event.getHistoricalEventTime(j), event.getHistoricalX(i, j),
-              event.getHistoricalY(i, j), event.getHistoricalPressure(i, j));
+              event.getHistoricalY(i, j), event.getHistoricalPressure(i, j), true);
         }
       }
       for(i = 0; i < pointerCount; i++)
-        sendTouchEvent(event, action, i, event.getEventTime(), event.getX(i), event.getY(i), event.getPressure(i));
+        sendTouchEvent(event, action, i, event.getEventTime(), event.getX(i), event.getY(i), event.getPressure(i), false);
       break;
     case 211:  // Galaxy Note press w/ pen button pressed
     case 212:  // Galaxy Note release w/ pen button pressed
@@ -175,11 +195,11 @@ class MainView extends SurfaceView implements SurfaceHolder.Callback
     case MotionEvent.ACTION_POINTER_DOWN:
       if(i == -1)
         i = event.getActionIndex();  // Non primary pointer up/down
-      sendTouchEvent(event, action, i, event.getEventTime(), event.getX(i), event.getY(i), event.getPressure(i));
+      sendTouchEvent(event, action, i, event.getEventTime(), event.getX(i), event.getY(i), event.getPressure(i), false);
       break;
     case MotionEvent.ACTION_CANCEL:
       for(i = 0; i < pointerCount; i++)
-        sendTouchEvent(event, action, i, event.getEventTime(), event.getX(i), event.getY(i), event.getPressure(i));
+        sendTouchEvent(event, action, i, event.getEventTime(), event.getX(i), event.getY(i), event.getPressure(i), false);
       break;
     default:
       break;
@@ -265,22 +285,33 @@ public class MainActivity extends Activity
     MainLib.windowFocusChanged(hasFocus);
   }
 
+  // return false to keep app thread (and process) running when activity is destroyed (e.g. app swiped away
+  //  from recents), e.g. for a foreground service; next onCreate() reattaches to running app
+  protected boolean exitOnDestroy() { return true; }
+
   @Override
   protected void onDestroy()
   {
     super.onDestroy();
     // app thread keeps running if activity is just being recreated
-    if(isChangingConfigurations())
+    if(isChangingConfigurations() || (!exitOnDestroy() && !appHasExited))
       return;
     MainLib.destroy();  // waits for app thread to exit
     // native app state can't be reinitialized, so exit process so that next launch starts fresh
     System.exit(0);
   }
 
-  // called from app thread when appMain() returns
+  private boolean appHasExited = false;
+  private AlertDialog messageDialog = null;
+
+  // called from app thread when appMain() returns; if a message is shown (e.g. startup error), finish after
+  //  it is dismissed; process exits in onDestroy since app can't be restarted
   public void appExited()
   {
-    runOnUiThread(new Runnable() { @Override public void run() { finish(); } });
+    runOnUiThread(new Runnable() { @Override public void run() {
+      appHasExited = true;
+      if(messageDialog == null) { finish(); }
+    } });
   }
 
   // keys to send to app; others are handled by system (e.g. volume)
@@ -310,9 +341,13 @@ public class MainActivity extends Activity
     return super.dispatchKeyEvent(event);
   }
 
+  // keys not handled by text input to send to app; others get default handling (e.g. media keys)
+  protected boolean sendKeyToApp(int keyCode) { return true; }
+
   @Override
   public boolean onKeyDown(int keyCode, KeyEvent event)
   {
+    if(!sendKeyToApp(keyCode)) { return super.onKeyDown(keyCode, event); }
     MainLib.keyEvent(keyCode, 1);
     return true;
   }
@@ -320,6 +355,7 @@ public class MainActivity extends Activity
   @Override
   public boolean onKeyUp(int keyCode, KeyEvent event)
   {
+    if(!sendKeyToApp(keyCode)) { return super.onKeyUp(keyCode, event); }
     MainLib.keyEvent(keyCode, -1);
     return true;
   }
@@ -372,8 +408,14 @@ public class MainActivity extends Activity
   public void showMessage(final String title, final String msg)
   {
     runOnUiThread(new Runnable() { @Override public void run() {
-      new AlertDialog.Builder(MainActivity.this).setTitle(title).setMessage(msg)
+      messageDialog = new AlertDialog.Builder(MainActivity.this).setTitle(title).setMessage(msg)
           .setPositiveButton(android.R.string.ok, null).show();
+      messageDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+        @Override public void onDismiss(DialogInterface dialog) {
+          messageDialog = null;
+          if(appHasExited) { finish(); }
+        }
+      });
     } });
   }
 

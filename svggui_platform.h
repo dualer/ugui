@@ -17,12 +17,15 @@ int appMain(int argc, char* argv[]);
 typedef SDL_Window PlatformWindow;
 struct WindowPos { int x, y, w, h, maximized, display; };
 struct PlatformConfig {
-  enum Flags { USE_GL = 1, GL_VSYNC = 1<<1, GL_SHARED_CTX = 1<<2, SRGB = 1<<3 };
+  // NO_TOUCH_HISTORY: don't send historical (Android, Windows pen) or coalesced (iOS) touch/stylus points, only
+  //  current
+  enum Flags { USE_GL = 1, GL_VSYNC = 1<<1, GL_SHARED_CTX = 1<<2, SRGB = 1<<3, NO_TOUCH_HISTORY = 1<<4 };
   const char* title;
   const char* winClass;
   WindowPos pos;  // w == 0 or h == 0 to use platform default
   int flags;  // on return, USE_GL is cleared if GL could not be setup (platform falls back to SW)
   int msaa;  // GL samples; 0 for none
+  int swapInterval;  // with GL_VSYNC: swap interval (e.g. -1 for adaptive vsync); 0 for default (adaptive if available)
 };
 struct PlatformFramebuffer { void* pixels; int width, height, rshift, gshift, bshift, ashift; };
 
@@ -40,6 +43,9 @@ PlatformFramebuffer platformGetSWFramebuffer();
 void platformPresent();
 WindowPos platformGetWindowPos();
 void platformShutdown();
+// GL_SHARED_CTX: make the shared context (created by platformInit()) current on the calling thread, e.g. a worker
+//  thread for offscreen rendering, or release it if current is false; returns false if there is no shared context
+bool platformMakeSharedGLContextCurrent(bool current = true);
 
 struct PlatformCursor { virtual ~PlatformCursor() = 0; };
 inline PlatformCursor::~PlatformCursor() {}
@@ -75,6 +81,10 @@ void platformSetWindowIcon(const Image* images, int count);
 void* SDL_AndroidGetJNIEnv();
 void* SDL_AndroidGetActivity();
 const char* SDL_AndroidGetExternalStoragePath();
+// safe area insets (system bars, display cutout) in pixels; any pointer can be NULL
+void android_getSafeAreaInsets(int* top, int* bottom);
+// move app to background (as Home button)
+void android_sendToBack();
 #endif
 #endif
 

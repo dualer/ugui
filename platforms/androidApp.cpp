@@ -323,6 +323,7 @@ struct SDL_Window
   EGLDisplay display = EGL_NO_DISPLAY;
   EGLConfig config = 0;
   EGLContext context = EGL_NO_CONTEXT;
+  EGLContext auxContext = EGL_NO_CONTEXT;  // GL_SHARED_CTX
   EGLSurface surface = EGL_NO_SURFACE;
   ANativeWindow* nativeWin = NULL;
   bool useGL = false;
@@ -360,6 +361,7 @@ static jmethodID keepScreenOnMID = NULL;
 static jmethodID setFullscreenMID = NULL;
 static jmethodID showMessageMID = NULL;
 static jmethodID appExitedMID = NULL;
+static std::atomic_bool noTouchHistory{false};  // set on app thread, read on UI thread
 
 // JNI
 
@@ -660,9 +662,12 @@ static bool initEGL(PlatformConfig& cfg)
   if(!eglInitialize(display, 0, 0)) { LOGE("eglInitialize() error %X", eglGetError()); return false; }
 
   EGLConfig config;
+  // if requested MSAA samples aren't available, fall back to 4, 2, then no MSAA
   int ms = cfg.msaa;
-  bool ok = (ms > 0 && chooseConfig(display, 24, 8, ms, &config)) || chooseConfig(display, 24, 8, 0, &config)
-      || chooseConfig(display, 16, 8, 0, &config) || chooseConfig(display, 0, 0, 0, &config);
+  bool ok = (ms > 0 && chooseConfig(display, 24, 8, ms, &config))
+      || (ms > 4 && chooseConfig(display, 24, 8, 4, &config)) || (ms > 2 && chooseConfig(display, 24, 8, 2, &config))
+      || chooseConfig(display, 24, 8, 0, &config) || chooseConfig(display, 16, 8, 0, &config)
+      || chooseConfig(display, 0, 0, 0, &config);
   if(!ok) { LOGE("eglChooseConfig() failed"); eglTerminate(display); return false; }
 
   const EGLint ctxAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
@@ -675,12 +680,20 @@ static bool initEGL(PlatformConfig& cfg)
   sdlWin.config = config;
   sdlWin.context = context;
   sdlWin.useGL = true;
-  // TODO: GL_SHARED_CTX (offscreen context for worker thread - see Explore's androidApp.cpp)
+  // shared context for app's worker thread, used w/o surface (EGL_KHR_surfaceless_context)
+  if(cfg.flags & PlatformConfig::GL_SHARED_CTX) {
+    sdlWin.auxContext = eglCreateContext(display, config, context, ctxAttribs);
+    if(sdlWin.auxContext == EGL_NO_CONTEXT) {
+      LOGE("eglCreateContext() error %X for shared context", eglGetError());
+      cfg.flags &= ~PlatformConfig::GL_SHARED_CTX;
+    }
+  }
   return true;
 }
 
 PlatformWindow* platformInit(PlatformConfig& cfg)
 {
+  noTouchHistory = cfg.flags & PlatformConfig::NO_TOUCH_HISTORY;
   // wait for surface
   while(!sdlWin.nativeWin) {
     platformProcessEvents(true);
@@ -740,6 +753,22 @@ void platformPresent()
 
 WindowPos platformGetWindowPos() { return WindowPos{0, 0, 0, 0, 0, 0}; }
 
+bool platformMakeSharedGLContextCurrent(bool current)
+{
+  if(sdlWin.auxContext == EGL_NO_CONTEXT) { return false; }
+  if(!eglMakeCurrent(sdlWin.display, EGL_NO_SURFACE, EGL_NO_SURFACE, current ? sdlWin.auxContext : EGL_NO_CONTEXT)) {
+    LOGE("eglMakeCurrent() error %X for shared context", eglGetError());
+    return false;
+  }
+  return true;
+}
+
+void android_getSafeAreaInsets(int* top, int* bottom)
+{
+  if(top) { *top = insetTop; }
+  if(bottom) { *bottom = insetBottom; }
+}
+
 void platformShutdown()
 {
   platformReady = false;
@@ -750,9 +779,13 @@ void platformShutdown()
     eglMakeCurrent(sdlWin.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if(sdlWin.context != EGL_NO_CONTEXT)
       eglDestroyContext(sdlWin.display, sdlWin.context);
+    // shared context must have been released by its thread (platformMakeSharedGLContextCurrent(false))
+    if(sdlWin.auxContext != EGL_NO_CONTEXT)
+      eglDestroyContext(sdlWin.display, sdlWin.auxContext);
     eglTerminate(sdlWin.display);
   }
   sdlWin.context = EGL_NO_CONTEXT;
+  sdlWin.auxContext = EGL_NO_CONTEXT;
   sdlWin.display = EGL_NO_DISPLAY;
   sdlWin.swFB.clear();
   sdlWin.swWidth = sdlWin.swHeight = 0;
@@ -895,9 +928,10 @@ JNI_FN(windowFocusChanged)(JNIEnv* env, jclass, jboolean hasFocus)
   pushWindowEvent(hasFocus ? SDL_WINDOWEVENT_FOCUS_GAINED : SDL_WINDOWEVENT_FOCUS_LOST);
 }
 
-JNI_FN(touchEvent)(JNIEnv* env, jclass,
-    jint toolType, jint ptrId, jint action, jint t, jfloat x, jfloat y, jfloat p, jfloat major, jfloat minor)
+JNI_FN(touchEvent)(JNIEnv* env, jclass, jint toolType, jint ptrId, jint action, jint t,
+    jfloat x, jfloat y, jfloat p, jfloat major, jfloat minor, jboolean historical)
 {
+  if(historical && noTouchHistory) { return; }
   // ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3,
   //  ACTION_OUTSIDE = 4, ACTION_POINTER_DOWN = 5, ACTION_POINTER_UP = 6
   static const int actionToSDL[]

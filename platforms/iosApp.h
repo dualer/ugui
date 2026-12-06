@@ -11,6 +11,8 @@ extern "C" {
 void* iosPlatform_viewController(void);
 // UIStatusBarStyleLightContent if lightContent != 0, else UIStatusBarStyleDefault
 void iosPlatform_setStatusBarStyle(int lightContent);
+// safe area insets (of the window) in pixels; any pointer can be NULL
+void iosPlatform_getSafeAreaInsets(float* top, float* bottom, float* left, float* right);
 // handler for application:openURL:options: (called w/ bridged NSURL*); returns nonzero if URL handled; if a
 //  URL is received before handler is set, it is passed to handler when set
 void iosPlatform_setOpenURLHandler(int (*handler)(void* nsurl));

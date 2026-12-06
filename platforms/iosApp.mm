@@ -34,6 +34,8 @@ struct SDL_Window {
   int width = 0, height = 0;  // pixels
   float scale = 1;  // pixels per point
   bool useGL = false;
+  bool sharedCtx = false;  // GL_SHARED_CTX requested
+  bool noTouchHistory = false;  // NO_TOUCH_HISTORY: only send current touch, not coalesced touches
   int msaa = 0;
   bool srgb = false;
   void* swPixels = NULL;
@@ -256,6 +258,7 @@ static TextFieldMgr* textFieldMgr = nil;
 
 static UguiViewController* viewCtrl = nil;
 static UguiView* uguiView = nil;
+static EAGLContext* sharedGLContext = nil;  // GL_SHARED_CTX
 
 static BOOL isTextInputActive();
 
@@ -265,8 +268,7 @@ static BOOL isTextInputActive();
 {
   self = [super initWithFrame:frame];
   if(self) {
-    // SDL used nativeScale (e.g. 2.608 on iPhone Plus instead of 3, which would be downsampled by display)
-    self.contentScaleFactor = [UIScreen mainScreen].nativeScale;
+    self.contentScaleFactor = [UIScreen mainScreen].scale;
     self.multipleTouchEnabled = YES;
     // gesture recognizers to get trackpad scroll, hover, and right click on macOS
     if(@available(iOS 14.0, *)) {
@@ -335,12 +337,12 @@ static BOOL isTextInputActive();
   remainder.x = total.x - intDelta.x * scale;
   remainder.y = total.y - intDelta.y * scale;
 
-  currKeymod = keymodFromFlags(gesture.modifierFlags);
+  SDL_Keymod mods = keymodFromFlags(gesture.modifierFlags);
   SDL_Event event = {0};
   event.type = SDL_MOUSEWHEEL;
   event.wheel.x = intDelta.x;
   event.wheel.y = intDelta.y;
-  event.wheel.direction = SDL_MOUSEWHEEL_NORMAL | (currKeymod << 16);
+  event.wheel.direction = SDL_MOUSEWHEEL_NORMAL | (mods << 16);
   SDL_PeepEvents(&event, 1, SDL_ADDEVENT, 0, 0);
   [gesture setTranslation:CGPointZero inView:self];
 }
@@ -430,7 +432,7 @@ static BOOL isTextInputActive();
 {
   // coalesced touches give all input points (e.g. 240 Hz for Apple Pencil)
   for(UITouch* touch in touches) {
-    NSArray<UITouch*>* cTouches = [event coalescedTouchesForTouch:touch];
+    NSArray<UITouch*>* cTouches = sdlWin.noTouchHistory ? @[touch] : [event coalescedTouchesForTouch:touch];
     for(UITouch* cTouch in cTouches)
       [self sendTouchEvent:cTouch ofType:SDL_FINGERMOTION forFinger:(size_t)touch];
   }
@@ -500,6 +502,12 @@ static BOOL isTextInputActive();
     NSLog(@"Failed to set current OpenGL context");
     _context = nil;
     return NO;
+  }
+  // shared context for app's worker thread; created here (on main thread), since creating it on the worker
+  //  thread (w/ sharegroup of context current on main thread) can deadlock
+  if(sdlWin.sharedCtx) {
+    sharedGLContext = [[EAGLContext alloc] initWithAPI:[_context API] sharegroup:[_context sharegroup]];
+    if(!sharedGLContext) { NSLog(@"Failed to create shared OpenGL context"); }
   }
   glGenRenderbuffers(1, &_colorRenderBuffer);
   glGenRenderbuffers(1, &_depthRenderBuffer);
@@ -753,7 +761,7 @@ static BOOL isTextInputActive() { return textFieldMgr && textFieldMgr->textField
 {
   // placeholder until platformInit() creates GL or SW view
   self.view = [[UIView alloc] initWithFrame:[UIScreen mainScreen].bounds];
-  self.view.backgroundColor = [UIColor blackColor];
+  self.view.backgroundColor = [UIColor whiteColor];
 }
 
 - (void)setView:(UIView *)view
@@ -797,7 +805,7 @@ static NSURL* pendingOpenURL = nil;
   viewCtrl = [[UguiViewController alloc] init];
   self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
   self.window.rootViewController = viewCtrl;
-  self.window.backgroundColor = [UIColor blackColor];
+  self.window.backgroundColor = [UIColor whiteColor];
   [self.window makeKeyAndVisible];
   // run app after returning from this method (as SDL does)
   [self performSelector:@selector(runApp) withObject:nil afterDelay:0.0];
@@ -812,6 +820,7 @@ static NSURL* pendingOpenURL = nil;
 
 - (void)applicationWillResignActive:(UIApplication *)application
 {
+  currKeymod = KMOD_NONE;  // we may not get key release events while inactive
   pushWindowEvent(SDL_WINDOWEVENT_FOCUS_LOST);  // as SDL - app stores clipboard, stops ext. modification timer
   dispatchNow(SDL_APP_WILLENTERBACKGROUND);
 }
@@ -861,6 +870,16 @@ void iosPlatform_setStatusBarStyle(int lightContent)
 {
   viewCtrl.lightStatusBar = lightContent ? YES : NO;
   [viewCtrl setNeedsStatusBarAppearanceUpdate];
+}
+
+void iosPlatform_getSafeAreaInsets(float* top, float* bottom, float* left, float* right)
+{
+  // window's insets, since view is shifted up when keyboard is shown
+  UIEdgeInsets insets = uguiView.window ? uguiView.window.safeAreaInsets : uguiView.safeAreaInsets;
+  if(top) { *top = insets.top*sdlWin.scale; }
+  if(bottom) { *bottom = insets.bottom*sdlWin.scale; }
+  if(left) { *left = insets.left*sdlWin.scale; }
+  if(right) { *right = insets.right*sdlWin.scale; }
 }
 
 void iosPlatform_setOpenURLHandler(int (*handler)(void* nsurl))
@@ -942,7 +961,7 @@ int SDL_GetDisplayBounds(int displayIndex, SDL_Rect* rect)
 int SDL_GetDisplayDPI(int displayIndex, float* ddpi, float* hdpi, float* vdpi)
 {
   // nominal 163 dpi per point (actual is ~132 for iPad, ~163 for iPhone)
-  float dpi = 163*[UIScreen mainScreen].nativeScale;
+  float dpi = 163*[UIScreen mainScreen].scale;
   if(ddpi) { *ddpi = dpi; }
   if(hdpi) { *hdpi = dpi; }
   if(vdpi) { *vdpi = dpi; }
@@ -956,6 +975,8 @@ void SDL_GL_SwapWindow(SDL_Window* win) { [uguiView swapBuffers]; }
 PlatformWindow* platformInit(PlatformConfig& cfg)
 {
   sdlWin.msaa = cfg.msaa;
+  sdlWin.sharedCtx = cfg.flags & PlatformConfig::GL_SHARED_CTX;
+  sdlWin.noTouchHistory = cfg.flags & PlatformConfig::NO_TOUCH_HISTORY;
   sdlWin.srgb = cfg.flags & PlatformConfig::SRGB;
   if(cfg.flags & PlatformConfig::USE_GL) {
     UguiGLView* glView = [[UguiGLView alloc] initWithFrame:viewCtrl.view.bounds];
@@ -973,7 +994,8 @@ PlatformWindow* platformInit(PlatformConfig& cfg)
     cfg.flags &= ~(PlatformConfig::USE_GL | PlatformConfig::GL_VSYNC | PlatformConfig::GL_SHARED_CTX);
   if(!sdlWin.srgb)
     cfg.flags &= ~PlatformConfig::SRGB;
-  // TODO: GL_SHARED_CTX (Explore) - EAGLContext w/ same sharegroup, made current on worker thread
+  if(!sharedGLContext)
+    cfg.flags &= ~PlatformConfig::GL_SHARED_CTX;
 
   viewCtrl.view = uguiView;
   [uguiView setNeedsLayout];
@@ -1001,9 +1023,16 @@ void platformPresent()
 
 WindowPos platformGetWindowPos() { return WindowPos{0, 0, 0, 0, 0, 0}; }
 
+bool platformMakeSharedGLContextCurrent(bool current)
+{
+  if(!sharedGLContext) { return false; }
+  return [EAGLContext setCurrentContext:(current ? sharedGLContext : nil)];
+}
+
 void platformShutdown()
 {
   if(sdlWin.useGL) { [EAGLContext setCurrentContext:nil]; }
+  sharedGLContext = nil;  // must have been released by its thread (platformMakeSharedGLContextCurrent(false))
   free(sdlWin.swPixels);
   sdlWin.swPixels = NULL;
 }

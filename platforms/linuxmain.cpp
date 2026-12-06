@@ -35,6 +35,7 @@ struct SDL_Window {
   GC gc;
   Visual* vis = NULL;
   XImage* img = NULL;
+  GLXContext auxCtx = NULL;  // GL_SHARED_CTX
   int width = 0, height = 0;
 };
 
@@ -324,6 +325,7 @@ typedef struct {
 #define MAX_TABLETS 32
 static TabletData tabletData[MAX_TABLETS];
 static size_t nTablets = 0;
+static TabletData* mouseData = NULL;
 
 static int xinput2_opcode;
 
@@ -502,6 +504,7 @@ static void initValInfo(ValInfo* val, XIValuatorClassInfo* vci)
 static void enumerateDevices(Display* xDisplay)
 {
   memset(tabletData, 0, sizeof(tabletData));
+  mouseData = NULL;
   nTablets = 0;
   int deviceCount = 0;
   XIDeviceInfo* devices = XIQueryDevice(xDisplay, XIAllDevices, &deviceCount);
@@ -544,6 +547,7 @@ static void enumerateDevices(Display* xDisplay)
     else
       devinfo->type = isTouch ? isTouch : XI2_MOUSE;
 
+    if(devinfo->type == XI2_MOUSE) { mouseData = devinfo; }
     //PLATFORM_LOG("Device %s is type %d\n", devices[ii].name, device->type);
     devinfo->deviceId = devices[ii].deviceid;
     ++nTablets;
@@ -584,6 +588,8 @@ static void processXinput2Event(XGenericEventCookie* cookie)
     }
     if(devinfo->type == XI2_DEP_TOUCH)
       return;
+    // XWayland sends motion events and button events on different slave pointers, so force single state
+    if(devinfo->type == XI2_MOUSE && mouseData) { devinfo = mouseData; }
     // we could maybe use xiDeviceEvent->buttons.mask >> 1 instead of tracking button state ourselves
     if(cookie->evtype == XI_ButtonPress)
       devinfo->buttons |= xiToSDLButton(xiDeviceEvent->detail);
@@ -988,8 +994,9 @@ static void processX11Event(XEvent* xevent)
         XSendEvent(xContext.dpy, reply.xclient.window,
             False, SubstructureNotifyMask | SubstructureRedirectMask, &reply);
       }
-      else if(processXDnD(xevent->xclient)) {}
     }
+    else
+      processXDnD(xevent->xclient);
     break;
   case ConfigureNotify:
     winGeom.dirty = true;
@@ -1026,6 +1033,7 @@ static void processX11Event(XEvent* xevent)
     break;
   }
   case FocusIn:
+    requestClipboard(&xContext, clipboardCallback);  // X11 clipboard request is async, so load immediately
   case FocusOut:
   {
     static bool hasFocus = false;
@@ -1109,9 +1117,15 @@ static void processX11Event(XEvent* xevent)
         auto lines = splitStr<std::vector>(std::string((char*)data, nItems), "\r\n", true);
         for(const std::string& line : lines) {
           if(line.front() == '#') { continue; }
+          // as SDL: convert file:// URI to path
+          std::string path = line.compare(0, 7, "file://") == 0 ? line.substr(7) : line;
+          for(size_t ii = 0; ii + 2 < path.size(); ++ii) {
+            if(path[ii] == '%' && isxdigit(path[ii+1]) && isxdigit(path[ii+2]))
+              path.replace(ii, 3, 1, char(std::stoi(path.substr(ii+1, 2), NULL, 16)));
+          }
           SDL_Event event = {0};
           event.type = SDL_DROPFILE;
-          event.drop.file = strdup(line.c_str());
+          event.drop.file = strdup(path.c_str());
           SDL_PushEvent(&event);
         }
         XFree(data);
@@ -1198,13 +1212,15 @@ bool platformProcessEvents(bool wait)
 {
   for(;;) {
     bool any = false;
+    // as before: each X event is handled before the next is read (so, e.g., SDL_GetModState() is current)
+    while(dispatchQueuedEvent()) { any = true; }
     while(XPending(xContext.dpy)) {
       XEvent xevent = {};
       XNextEvent(xContext.dpy, &xevent);
       processX11Event(&xevent);
+      while(dispatchQueuedEvent()) {}
       any = true;
     }
-    while(dispatchQueuedEvent()) { any = true; }
     // done here (instead of on every ConfigureNotify) so window state and size are consistent
     if(winGeom.dirty) { updateWinGeom(); }
     if(any || !wait) { break; }
@@ -1243,7 +1259,7 @@ void platformPresent()
 }
 
 // GL setup; returns visual info for window creation or NULL on failure
-static XVisualInfo* initGLX(Display* xDpy, int mainScr, PlatformConfig& cfg, GLXContext* ctxOut)
+static XVisualInfo* initGLX(Display* xDpy, int mainScr, PlatformConfig& cfg, GLXContext* ctxOut, GLXContext* auxOut)
 {
   if(!glXQueryExtension(xDpy, NULL, NULL)) { LOGE("glXQueryExtension() failed."); return NULL; }
 
@@ -1253,18 +1269,28 @@ static XVisualInfo* initGLX(Display* xDpy, int mainScr, PlatformConfig& cfg, GLX
   if(!glXCreateContextAttribsARB) { LOGE("glXGetProcAddress() failed"); return NULL; }
 
   int nattribs = sizeof(glxFbAttribs)/sizeof(glxFbAttribs[0]);
-  glxFbAttribs[nattribs - 4] = cfg.msaa > 0 ? True : False;  // GLX_SAMPLE_BUFFERS
-  glxFbAttribs[nattribs - 2] = cfg.msaa > 0 ? cfg.msaa : 0;  // GLX_SAMPLES
   int fbcount = 0;
-  GLXFBConfig* fbConfigs = glXChooseFBConfig(xDpy, mainScr, glxFbAttribs, &fbcount);  //glXChooseVisual
+  GLXFBConfig* fbConfigs = NULL;
+  // if requested MSAA samples aren't available, fall back to 4, 2, then no MSAA
+  for(int msaa : {cfg.msaa, 4, 2, 0}) {
+    if(msaa > cfg.msaa) { continue; }
+    glxFbAttribs[nattribs - 4] = msaa > 0 ? True : False;  // GLX_SAMPLE_BUFFERS
+    glxFbAttribs[nattribs - 2] = msaa > 0 ? msaa : 0;  // GLX_SAMPLES
+    fbConfigs = glXChooseFBConfig(xDpy, mainScr, glxFbAttribs, &fbcount);  //glXChooseVisual
+    if(fbConfigs && fbcount > 0) { break; }
+    if(fbConfigs) { XFree(fbConfigs); fbConfigs = NULL; }
+  }
   if(!fbConfigs || fbcount < 1) { LOGE("glXChooseFBConfig() failed"); return NULL; }
   XVisualInfo* xVisInfo = glXGetVisualFromFBConfig(xDpy, fbConfigs[0]);
   if(!xVisInfo) { LOGE("glXGetVisualFromFBConfig() failed"); XFree(fbConfigs); return NULL; }
   GLXContext mainCtx = glXCreateContextAttribsARB(xDpy, fbConfigs[0], NULL, true, glxCtxAttribs);
   if(!mainCtx) { LOGE("glXCreateContextAttribsARB() failed"); XFree(fbConfigs); XFree(xVisInfo); return NULL; }
   if(cfg.flags & PlatformConfig::GL_SHARED_CTX) {
-    GLXContext auxCtx = glXCreateContextAttribsARB(xDpy, fbConfigs[0], mainCtx, true, glxCtxAttribs);
-    if(!auxCtx) { LOGE("glXCreateContext() failed for offscreen context"); }  // TODO: return auxCtx to caller
+    *auxOut = glXCreateContextAttribsARB(xDpy, fbConfigs[0], mainCtx, true, glxCtxAttribs);
+    if(!*auxOut) {
+      LOGE("glXCreateContext() failed for offscreen context");
+      cfg.flags &= ~PlatformConfig::GL_SHARED_CTX;
+    }
   }
   XFree(fbConfigs);
   *ctxOut = mainCtx;
@@ -1287,9 +1313,6 @@ PlatformWindow* platformInit(PlatformConfig& cfg)
   Window rootWin = XDefaultRootWindow(xDpy);
 
   Screen* scrInfo = DefaultScreenOfDisplay(xDpy);
-  //float inches = scrInfo->mwidth/25.4;
-  //float dpi = inches > 2 && inches < 240 ? scrInfo->width/inches : scrInfo->width/11.2f;
-  float dpi = scrInfo->width/12.0f;  // ignore physical size of screen - larger screen is typically further away
 
   // window position is relative to display (monitor) winrect.display; reset if it doesn't fit on display
   int primaryMon = 0;
@@ -1312,7 +1335,8 @@ PlatformWindow* platformInit(PlatformConfig& cfg)
   Visual* xVis = NULL;
   int visdepth = CopyFromParent;
   GLXContext mainCtx = NULL;
-  XVisualInfo* xVisInfo = (cfg.flags & PlatformConfig::USE_GL) ? initGLX(xDpy, mainScr, cfg, &mainCtx) : NULL;
+  XVisualInfo* xVisInfo = (cfg.flags & PlatformConfig::USE_GL) ?
+      initGLX(xDpy, mainScr, cfg, &mainCtx, &xContext.auxCtx) : NULL;
   if(xVisInfo) {
     xVis = xVisInfo->visual;
     visdepth = xVisInfo->depth;
@@ -1405,7 +1429,7 @@ PlatformWindow* platformInit(PlatformConfig& cfg)
       }
       else {
         int dfltswap = strstr(glXexts, "GLX_EXT_swap_control_tear") ? -1 : 1;
-        glXSwapIntervalEXT(xDpy, xWin, dfltswap);
+        glXSwapIntervalEXT(xDpy, xWin, cfg.swapInterval ? cfg.swapInterval : dfltswap);
       }
     }
   }
@@ -1439,12 +1463,22 @@ void platformShutdown()
   auto xDpy = xContext.dpy;
   auto xWin = xContext.win;
   glXMakeCurrent(xDpy, None, NULL);
+  // shared context must have been released by its thread (platformMakeSharedGLContextCurrent(false))
+  if(xContext.auxCtx) { glXDestroyContext(xDpy, xContext.auxCtx); }
+  xContext.auxCtx = NULL;
   if(xContext.img)
     deleteShmImage(xDpy, xContext.img, &shminfo);
 
   xContext.img = NULL;
   XCloseDisplay(xDpy);
   xContext.dpy = NULL;
+}
+
+// window is used as drawable since context is only used for rendering to FBOs
+bool platformMakeSharedGLContextCurrent(bool current)
+{
+  if(!xContext.auxCtx) { return false; }
+  return glXMakeCurrent(xContext.dpy, current ? xContext.win : None, current ? xContext.auxCtx : NULL);
 }
 
 // returns normal (non-maximized) geometry relative to display containing it

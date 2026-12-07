@@ -20,6 +20,7 @@
 #include <imm.h>
 #include <algorithm>
 #include <mutex>
+#include <atomic>
 #include <deque>
 #include <vector>
 
@@ -919,9 +920,15 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
   return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
+// calling wglMakeCurrent() for other context on another thread breaks rendering on main thread unless we call
+//  wglMakeCurrent() again at least once, even though wglGetCurrentContext() reports no change.  Happens even if
+//  other context is not shared! ... looks like it could be a VMware GL issue (from Explore's winmain.cpp)
+static std::atomic<bool> remakeMainCurrent{false};  // set by platformMakeSharedGLContextCurrent()
+
 // reentrant: may be called from eventHandler (nested event loop)
 bool platformProcessEvents(bool wait)
 {
+  if(remakeMainCurrent.exchange(false) && winCtx.glCtx) { wglMakeCurrent(winCtx.hdc, winCtx.glCtx); }
   for(;;) {
     bool any = false;
     MSG msg;
@@ -1221,7 +1228,10 @@ PlatformWindow* platformInit(PlatformConfig& cfg)
 bool platformMakeSharedGLContextCurrent(bool current)
 {
   if(!winCtx.auxCtx) { return false; }
-  return current ? wglMakeCurrent(winCtx.auxDC, winCtx.auxCtx) : wglMakeCurrent(NULL, NULL);
+  if(!current) { return wglMakeCurrent(NULL, NULL); }
+  bool ok = wglMakeCurrent(winCtx.auxDC, winCtx.auxCtx);
+  remakeMainCurrent = true;  // main thread calls wglMakeCurrent() again in platformProcessEvents()
+  return ok;
 }
 
 void platformShutdown()
@@ -1365,6 +1375,14 @@ void platformMessageBox(std::string title, std::string msg)
 }
 
 void platformKeepScreenOn(bool on) {}  // desktop: not supported
+void platformGetSafeAreaInsets(float* top, float* bottom, float* left, float* right)
+{
+  if(top) { *top = 0; }
+  if(bottom) { *bottom = 0; }
+  if(left) { *left = 0; }
+  if(right) { *right = 0; }
+}
+void platformSetStatusBarStyle(bool lightContent) {}
 
 void* platformGetNativeWindow() { return winCtx.hwnd; }
 

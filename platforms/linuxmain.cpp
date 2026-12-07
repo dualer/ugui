@@ -1593,6 +1593,14 @@ void platformMessageBox(std::string title, std::string msg)
 }
 
 void platformKeepScreenOn(bool on) {}  // desktop: not supported
+void platformGetSafeAreaInsets(float* top, float* bottom, float* left, float* right)
+{
+  if(top) { *top = 0; }
+  if(bottom) { *bottom = 0; }
+  if(left) { *left = 0; }
+  if(right) { *right = 0; }
+}
+void platformSetStatusBarStyle(bool lightContent) {}
 
 void* platformGetNativeWindow() { return (void*)xContext.win; }
 

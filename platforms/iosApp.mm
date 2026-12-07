@@ -872,16 +872,6 @@ void iosPlatform_setStatusBarStyle(int lightContent)
   [viewCtrl setNeedsStatusBarAppearanceUpdate];
 }
 
-void iosPlatform_getSafeAreaInsets(float* top, float* bottom, float* left, float* right)
-{
-  // window's insets, since view is shifted up when keyboard is shown
-  UIEdgeInsets insets = uguiView.window ? uguiView.window.safeAreaInsets : uguiView.safeAreaInsets;
-  if(top) { *top = insets.top*sdlWin.scale; }
-  if(bottom) { *bottom = insets.bottom*sdlWin.scale; }
-  if(left) { *left = insets.left*sdlWin.scale; }
-  if(right) { *right = insets.right*sdlWin.scale; }
-}
-
 void iosPlatform_setOpenURLHandler(int (*handler)(void* nsurl))
 {
   openURLHandler = handler;
@@ -1073,6 +1063,18 @@ void platformKeepScreenOn(bool on)
 {
   UIApplication.sharedApplication.idleTimerDisabled = on ? YES : NO;
 }
+
+void platformGetSafeAreaInsets(float* top, float* bottom, float* left, float* right)
+{
+  // window's insets, since view is shifted up when keyboard is shown
+  UIEdgeInsets insets = uguiView.window ? uguiView.window.safeAreaInsets : uguiView.safeAreaInsets;
+  if(top) { *top = insets.top*sdlWin.scale; }
+  if(bottom) { *bottom = insets.bottom*sdlWin.scale; }
+  if(left) { *left = insets.left*sdlWin.scale; }
+  if(right) { *right = insets.right*sdlWin.scale; }
+}
+
+void platformSetStatusBarStyle(bool lightContent) { iosPlatform_setStatusBarStyle(lightContent); }
 
 void* platformGetNativeWindow() { return (__bridge void*)uguiView; }
 

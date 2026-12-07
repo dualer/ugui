@@ -394,6 +394,18 @@ public class MainActivity extends Activity
     } });
   }
 
+  // lightContent: light status bar text and icons (for dark background)
+  public void setStatusBarStyle(final boolean lightContent)
+  {
+    runOnUiThread(new Runnable() { @Override public void run() {
+      // SYSTEM_UI_FLAG_LIGHT_STATUS_BAR requests dark text and icons (for light background)
+      Window window = getWindow();
+      int flags = window.getDecorView().getSystemUiVisibility();
+      if(((flags & View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) != 0) == lightContent)
+        window.getDecorView().setSystemUiVisibility(flags ^ View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+    } });
+  }
+
   public void setFullscreen(final boolean enable)
   {
     runOnUiThread(new Runnable() { @Override public void run() {

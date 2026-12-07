@@ -504,6 +504,15 @@ bool platformOpenURL(const char* url) { jsOpenURL(url); return true; }
 
 void platformKeepScreenOn(bool on) { jsKeepScreenOn(on); }
 
+void platformGetSafeAreaInsets(float* top, float* bottom, float* left, float* right)
+{
+  if(top) { *top = 0; }
+  if(bottom) { *bottom = 0; }
+  if(left) { *left = 0; }
+  if(right) { *right = 0; }
+}
+void platformSetStatusBarStyle(bool lightContent) {}
+
 void* platformGetNativeWindow() { return NULL; }
 
 // page URL query params are passed to app as args: "arg=value" as positional arg (value), others as

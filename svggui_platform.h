@@ -56,6 +56,12 @@ void platformSetFullscreen(bool enable);
 void platformMessageBox(std::string title, std::string msg);
 bool platformOpenURL(const char* url);
 void platformKeepScreenOn(bool on);
+// safe area insets (status bar, navigation bar, display cutout) in pixels; 0 on desktop and wasm, left and right
+//  are 0 on Android; any pointer can be NULL
+void platformGetSafeAreaInsets(float* top, float* bottom, float* left, float* right);
+// status bar text and icon color: light (for dark background) if lightContent is true, else dark; no-op on
+//  desktop and wasm
+void platformSetStatusBarStyle(bool lightContent);
 // native window: HWND (Windows), X11 Window cast to void* (Linux), UIView* (iOS), ANativeWindow* (Android; NULL
 //  when no surface, changes when surface is recreated); for app-specific platform code, e.g. Wintab on Windows
 void* platformGetNativeWindow();
@@ -81,8 +87,6 @@ void platformSetWindowIcon(const Image* images, int count);
 void* SDL_AndroidGetJNIEnv();
 void* SDL_AndroidGetActivity();
 const char* SDL_AndroidGetExternalStoragePath();
-// safe area insets (system bars, display cutout) in pixels; any pointer can be NULL
-void android_getSafeAreaInsets(int* top, int* bottom);
 // move app to background (as Home button)
 void android_sendToBack();
 #endif

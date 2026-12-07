@@ -358,6 +358,7 @@ static jmethodID setImeTextMID = NULL;
 static jmethodID openUrlMID = NULL;
 static jmethodID sendToBackMID = NULL;
 static jmethodID keepScreenOnMID = NULL;
+static jmethodID setStatusBarStyleMID = NULL;
 static jmethodID setFullscreenMID = NULL;
 static jmethodID showMessageMID = NULL;
 static jmethodID appExitedMID = NULL;
@@ -419,6 +420,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*)
   openUrlMID = env->GetMethodID(cls, "openUrl", "(Ljava/lang/String;)V");
   sendToBackMID = env->GetMethodID(cls, "sendToBack", "()V");
   keepScreenOnMID = env->GetMethodID(cls, "keepScreenOn", "(Z)V");
+  setStatusBarStyleMID = env->GetMethodID(cls, "setStatusBarStyle", "(Z)V");
   setFullscreenMID = env->GetMethodID(cls, "setFullscreen", "(Z)V");
   showMessageMID = env->GetMethodID(cls, "showMessage", "(Ljava/lang/String;Ljava/lang/String;)V");
   appExitedMID = env->GetMethodID(cls, "appExited", "()V");
@@ -763,10 +765,12 @@ bool platformMakeSharedGLContextCurrent(bool current)
   return true;
 }
 
-void android_getSafeAreaInsets(int* top, int* bottom)
+void platformGetSafeAreaInsets(float* top, float* bottom, float* left, float* right)
 {
   if(top) { *top = insetTop; }
   if(bottom) { *bottom = insetBottom; }
+  if(left) { *left = 0; }
+  if(right) { *right = 0; }
 }
 
 void platformShutdown()
@@ -821,6 +825,12 @@ void platformKeepScreenOn(bool on)
 {
   JniCall jni;
   if(jni) { jni->CallVoidMethod(activityRef, keepScreenOnMID, on); }
+}
+
+void platformSetStatusBarStyle(bool lightContent)
+{
+  JniCall jni;
+  if(jni) { jni->CallVoidMethod(activityRef, setStatusBarStyleMID, lightContent); }
 }
 
 void* platformGetNativeWindow() { return sdlWin.nativeWin; }

@@ -9,10 +9,9 @@ extern "C" {
 // UIViewController* (bridged) whose view is the app's GL or SW view; it is the window's root view controller
 //  until app changes it (e.g. to present a UIDocumentBrowserViewController)
 void* iosPlatform_viewController(void);
-// UIStatusBarStyleLightContent if lightContent != 0, else UIStatusBarStyleDefault
+// UIStatusBarStyleLightContent if lightContent != 0, else UIStatusBarStyleDefault (C version of
+//  platformSetStatusBarStyle())
 void iosPlatform_setStatusBarStyle(int lightContent);
-// safe area insets (of the window) in pixels; any pointer can be NULL
-void iosPlatform_getSafeAreaInsets(float* top, float* bottom, float* left, float* right);
 // handler for application:openURL:options: (called w/ bridged NSURL*); returns nonzero if URL handled; if a
 //  URL is received before handler is set, it is passed to handler when set
 void iosPlatform_setOpenURLHandler(int (*handler)(void* nsurl));

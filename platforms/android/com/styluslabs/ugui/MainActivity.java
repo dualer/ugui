@@ -237,6 +237,9 @@ public class MainActivity extends Activity
   private DummyEdit mTextEdit;
 
   // path returned by SDL_AndroidGetExternalStoragePath()
+  // the drawing surface, for apps that present frames themselves (see Write's AndroidHelper::blitSurface)
+  public Surface getSurface() { return mMainView.getHolder().getSurface(); }
+
   protected String getExtFilesPath()
   {
     return getExternalFilesDir(null).getAbsolutePath();

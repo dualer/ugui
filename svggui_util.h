@@ -6,8 +6,11 @@
 std::string sdlEventName(SDL_Event* event);
 std::string sdlEventLog(SDL_Event* event);
 
+// these two come from SDL where SDL is used; the platform layer has to provide them itself
+#ifdef SVGGUI_NO_SDL
 Uint32 SDL_RegisterEvents(int numevents);
 const char* SDL_GetKeyName(SDL_Keycode key);
+#endif
 
 #endif
 
@@ -58,6 +61,7 @@ std::string sdlEventLog(SDL_Event* event)
   }
 }
 
+#ifdef SVGGUI_NO_SDL
 Uint32 SDL_RegisterEvents(int numevents)
 {
   static Uint32 nextEvent = SDL_USEREVENT;
@@ -178,5 +182,6 @@ const char* SDL_GetKeyName(SDL_Keycode key)
     default: return "Unknown";
   }
 }
+#endif  // SVGGUI_NO_SDL
 
 #endif

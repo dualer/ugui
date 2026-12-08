@@ -287,8 +287,16 @@ void ColorSliders::setColor(Color c)
 
 void ColorSliders::setSliderColors(Slider* slider, ColorF start, ColorF stop)
 {
+  if(!slider)
+    return;
   SvgNode* bgnode = slider->containerNode()->selectFirst(".slider-bg");
-  SvgGradient* gradnode = static_cast<SvgGradient*>(bgnode->getRefTarget(bgnode->getStringAttr("fill")));
+  // the gradient is named from inside the tree the slider hangs in, so it does not resolve while the sliders are still
+  //  detached: setColor() on a ColorSliders the window does not hold yet leaves the colours where they are rather than
+  //  reading through a null gradient
+  SvgGradient* gradnode = bgnode
+      ? static_cast<SvgGradient*>(bgnode->getRefTarget(bgnode->getStringAttr("fill"))) : NULL;
+  if(!gradnode || gradnode->stops().size() < 2)
+    return;
   gradnode->stops()[0]->setAttr<color_t>("stop-color", start.toColor().color);
   gradnode->stops()[1]->setAttr<color_t>("stop-color", stop.toColor().color);
 }

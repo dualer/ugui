@@ -37,6 +37,27 @@ svg.window.light
   --icon: #303030;
   --icon-disabled: #A0A0A0;
 }
+
+/* The night theme: the one a page shown dark is read in (View > Night Mode). It is warm, of the colours such a page is made of -
+   the paper of a white page comes to #242526 and its ink to #C1C9CD (see Color::darkViewColor()) - so that the page does not sit
+   in a blue-grey frame. It wins over the light theme when both are on a window, so it stays last of the three. */
+svg.window.night
+{
+  --dark: #1A1917;  /* toolbar */
+  --window: #302E2C;  /* menu, dialog */
+  --light: #3C3A37;  /* separator */
+  --base: #262524;  /* list, inputbox */
+  --button: #3A3835;
+  --hovered: #433F3A;
+  --pressed: #4E4943;
+  --checked: #5A5147;
+  --title: #C8A46A;
+  --text: #CBC9C2;
+  --text-weak: #96938D;
+  --text-bg: #1A1918;
+  --icon: #C6C3BC;
+  --icon-disabled: #6E6B66;
+}
 )#";
 
 const char* defaultStyleCSS = R"#(
@@ -59,6 +80,18 @@ const char* defaultStyleCSS = R"#(
 /* stroked paths in icons use stroke="currentColor" for now */
 .icon { fill: var(--icon); color: var(--icon); }
 .disabled .icon { fill: var(--icon-disabled); color: var(--icon-disabled); }
+
+/* The row that keeps a draft on the page: filled, so that it reads as one thing to press rather than as a row with a small
+   icon at its end - which is also why the whole row answers the press, not just the icon (see PenToolbar's keepDraftBtn). */
+.keepdraft-btn .keepdraft-bg { fill: #000000; }
+.keepdraft-btn.hovered .keepdraft-bg { fill: #2B2B2B; }
+.keepdraft-btn.pressed .keepdraft-bg { fill: #3D3D3D; }
+.keepdraft-btn .row-text { fill: #FFFFFF; }
+.keepdraft-btn .icon { fill: #FFFFFF; color: #FFFFFF; }
+
+/* The microphone while it is recording: a colour of its own, so that a glance at the status bar says the
+   room is being listened to (see MainWindow::updateAudioStatus()). */
+.record-btn.recording .icon { fill: #D8443C; color: #D8443C; }
 
 /* set default font-size at top-level instead of every <text> */
 .window { font-size: 15; }
@@ -139,6 +172,10 @@ tspan.weak { fill: var(--text-weak); }
 
 .hrule { fill: var(--light); }
 .hrule.title { fill: var(--title); }
+/* The rule that marks the pane in hand is an accent of the theme above this one; on a page shown dark it is a line across the top
+   of the page and nothing more, so there it takes the colour of a separator like the other rules do. */
+svg.window.night .hrule.title { fill: var(--light); }
+svg.window.night .hrule.title.inactive { fill: #2A2825; }
 .hrule.title.inactive { fill: #D8D8D8; }
 
 /* display node isn't in style, so SVG attribute just gets overwritten and can't be restored! */

@@ -175,9 +175,17 @@ Button::Button(SvgNode* n) : Widget(n), mMenu(NULL), m_checked(false)
     }
     else if(event->type == SDL_FINGERDOWN && event->tfinger.fingerId == SDL_BUTTON_LMASK) {
       if(mMenu && gui->lastClosedMenu != mMenu) {
-        gui->closeMenus(this);  // close sibling menu if any
-        gui->showMenu(mMenu);
-        gui->setPressed(mMenu);
+        if(mMenu->isVisible()) {
+          // pressing the item again folds its submenu away; the menu the item is in stays open, so the
+          //  next press here opens it again
+          gui->closeMenus(this);
+          gui->setPressed(this);
+        }
+        else {
+          gui->closeMenus(this);  // close sibling menu if any
+          gui->showMenu(mMenu);
+          gui->setPressed(mMenu);
+        }
       }
       else {
         gui->closeMenus(this);
@@ -258,11 +266,16 @@ void setupMenuItem(Button* btn)
     if(event->type == SvgGui::ENTER) {
       if(!btn->mMenu)
         gui->closeMenus(btn);  // close sibling menu if any
+#if !PLATFORM_MOBILE
+      // on the desktop a submenu opens when the pointer moves onto it. A tablet's pointer is often a
+      //  hovering pen on its way somewhere else, which would expand the item it crosses - so there the
+      //  submenu stays closed until it is tapped
       else if(!btn->mMenu->isVisible()) {
         gui->closeMenus(btn);  // close sibling menu if any
         gui->showMenu(btn->mMenu);
         btn->node->addClass("pressed");
       }
+#endif
     }
     else if(event->type == SDL_FINGERUP && !btn->mMenu)
       gui->closeMenus();  // close all menus if item clicked
@@ -757,17 +770,23 @@ SpinBox::SpinBox(SvgNode* n, real val, real inc, real min, real max, const char*
   // default onStep impl - can be override by user
   onStep = [this](int nsteps){ return value() + nsteps*step(); };
   incBtn = new Button(containerNode()->selectFirst(".spinbox_inc"));
-  incBtn->onClicked = [this](){ updateValue(onStep(1)); };
   decBtn = new Button(containerNode()->selectFirst(".spinbox_dec"));
-  decBtn->onClicked = [this](){ updateValue(onStep(-1)); };
+  // A step is taken on the press, so that a tap is no slower than it was, and the click would be a second one: the arrows have
+  //  none of their own. A hand kept on one walks the number along (see spinboxArrowEvent()).
+  incBtn->onClicked = NULL;
+  decBtn->onClicked = NULL;
+  incBtn->addHandler([this](SvgGui* gui, SDL_Event* event){ return spinboxArrowEvent(gui, event, 1); });
+  decBtn->addHandler([this](SvgGui* gui, SDL_Event* event){ return spinboxArrowEvent(gui, event, -1); });
 
   addHandler([this](SvgGui* gui, SDL_Event* event){
     if(event->type == SDL_KEYDOWN && (event->key.keysym.sym == SDLK_UP || event->key.keysym.sym == SDLK_DOWN)) {
       updateValue( onStep(event->key.keysym.sym == SDLK_UP ? 1 : -1) );
       return true;
     }
-    // make sure text matches value on focus lost
+    // losing focus keeps what the user typed (e.g. "1200" followed by tapping OK without Enter);
+    // text that is not a valid number falls back to the current value
     if(event->type == SvgGui::FOCUS_LOST) {
+      updateValueFromText(spinboxText->text().c_str());
       std::string s = fstring(m_format.c_str(), m_value);
       if(s != spinboxText->text())
         spinboxText->setText(s.c_str());
@@ -804,6 +823,12 @@ bool SpinBox::setValue(real val)
   return v == val;
 }
 
+// apply text the user typed without pressing Enter (the dialog calls this before reading the value)
+void SpinBox::commitText()
+{
+  updateValueFromText(spinboxText->text().c_str());
+}
+
 bool SpinBox::updateValueFromText(const char* s)
 {
   char* next = NULL;
@@ -819,6 +844,43 @@ bool SpinBox::updateValueFromText(const char* s)
     onValueChanged(v);
   //spinboxText->redraw();
   return true;
+}
+
+// How long an arrow is held before the steps come one after another: a tap never repeats, and a hold crosses a box with a range
+//  of minutes in a couple of seconds (a minute of seconds, one a step, is about three seconds).
+static const int SPINBOX_HOLD_MS = 400;
+
+bool SpinBox::spinboxArrowEvent(SvgGui* gui, SDL_Event* event, int dir)
+{
+  if(event->type == SDL_FINGERDOWN && event->tfinger.fingerId == SDL_BUTTON_LMASK) {
+    updateValue(onStep(dir));  // the step the press is
+    repeatDir = dir;
+    repeatCount = 0;
+    if(repeatTimer)
+      gui->removeTimer(repeatTimer);
+    repeatTimer = gui->setTimer(SPINBOX_HOLD_MS, this, [this](){ return spinboxRepeat(); });
+    return false;  // the press is the button's too: that is what makes the arrow look pressed and what the release goes to
+  }
+  if(event->type == SDL_FINGERUP || event->type == SvgGui::OUTSIDE_PRESSED) {
+    repeatDir = 0;
+    if(repeatTimer) {
+      gui->removeTimer(repeatTimer);
+      repeatTimer = NULL;
+    }
+  }
+  return false;
+}
+
+int SpinBox::spinboxRepeat()
+{
+  if(repeatDir == 0) {
+    repeatTimer = NULL;  // the hand has left: this callback's 0 takes the timer off
+    return 0;
+  }
+  updateValue(onStep(repeatDir));
+  ++repeatCount;
+  // a walking pace at first, then quicker, so that the length of the hold is felt in the number rather than counted
+  return repeatCount < 8 ? 70 : (repeatCount < 20 ? 45 : 25);
 }
 
 SpinBox* createSpinBox(real val, real inc, real min, real max, const char* format, real minwidth)
@@ -865,11 +927,19 @@ Slider::Slider(SvgNode* n) : Widget(n), sliderPos(0)
     handleContainer->setLayoutIsolate(true);
 
   sliderHandle->addHandler([this](SvgGui* gui, SDL_Event* event){
-    if(event->type == SDL_FINGERMOTION && gui->pressedWidget == sliderHandle) {
+    if(event->type == SDL_FINGERDOWN && event->tfinger.fingerId == SDL_BUTTON_LMASK) {
+      // The Button takes the press before the slider sees it, so a drag that starts on the handle has to be
+      //  started here; the press itself is left to the Button, which is returned as not handled.
+      dragging = true;
+      return false;
+    }
+    if(event->type == SDL_FINGERMOTION && (gui->pressedWidget == sliderHandle || dragging)) {
       Rect rect = sliderBg->node->bounds();
       updateValue((event->tfinger.x - rect.left)/rect.width());  //event->motion.x
       return true;
     }
+    if(event->type == SDL_FINGERUP)
+      dragging = false;
     return false;
   });
 
@@ -880,9 +950,20 @@ Slider::Slider(SvgNode* n) : Widget(n), sliderPos(0)
       Rect rect = sliderBg->node->bounds();
       updateValue((event->tfinger.x - rect.left)/rect.width());  //event->button.x
       sliderHandle->sdlEvent(gui, event);
+      dragging = true;
       gui->setPressed(sliderHandle);
       return true;
     }
+    // In a menu (or any widget that is a pressed group container) the press goes to the container, not to the
+    //  handle, so the motion of the drag comes through here instead of straight to the handle. Without this a
+    //  slider inside a menu only jumps to the click and cannot be dragged.
+    if(event->type == SDL_FINGERMOTION && dragging && gui->pressedWidget) {
+      Rect rect = sliderBg->node->bounds();
+      updateValue((event->tfinger.x - rect.left)/rect.width());
+      return true;
+    }
+    if(event->type == SDL_FINGERUP)
+      dragging = false;
     // don't need to handle any other events because slider handle becomes the pressed node
     return false;
   });

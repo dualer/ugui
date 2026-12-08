@@ -865,7 +865,10 @@ void SvgGui::closeMenus(const Widget* parent_menu, bool closegroup)
     Widget* menu = menuStack.back();
     menuStack.pop_back();
     menu->setVisible(false);  // this now calls onHideWidget
-    menu->parent()->node->removeClass("pressed");
+    // a menu that has been taken off the page (the press that hangs it under another button does that) has nothing to
+    //  take the class off, and looking for its parent would be looking at nothing
+    if(menu->parent())
+      menu->parent()->node->removeClass("pressed");
     // with, e.g., ScrollWidget, open menu (modal) is closed on finger down, but next menu is not opened
     //  until finger up, so previous tricks with swallowing events, checking for menu reopen don't work
     lastClosedMenu = menu;
@@ -1133,8 +1136,9 @@ void SvgGui::onHideWidget(Widget* widget)
   if(pressedWidget && pressedWidget->isDescendantOf(widget))
     pressedWidget = NULL;
 
+  // the widget may not be in a window at all (a detached one being deleted, say)
   Window* win = widget->window();
-  if(win->focusedWidget && win->focusedWidget->isDescendantOf(widget)) {
+  if(win && win->focusedWidget && win->focusedWidget->isDescendantOf(widget)) {
     win->focusedWidget->sdlUserEvent(this, FOCUS_LOST, REASON_HIDDEN, widget != win ? win : NULL);
     // if hiding window, focusedWidget will be restored when reshown
     if(widget != win)
@@ -1145,7 +1149,8 @@ void SvgGui::onHideWidget(Widget* widget)
     Widget* menu = menuStack.back();
     menuStack.pop_back();
     menu->setVisible(false);
-    menu->parent()->node->removeClass("pressed");
+    if(menu->parent())  // see closeMenus() - the menu may have been taken off the page already
+      menu->parent()->node->removeClass("pressed");
   }
   // removal of timers has been moved to deleteWidget and closeWindow
 }
@@ -1503,8 +1508,17 @@ bool SvgGui::sdlTouchEvent(SDL_Event* event)
         if(!penDown)
           pressedWidget = NULL;
       }
-      if(isPen)
-        penDown = false;  // SVGGUI_FINGERCANCEL for pen
+      if(isPen) {
+        // A pen that is cancelled (the palm resting on the screen, a system gesture taking over) is done with the
+        //  screen exactly like a release: whatever it was pressed on has to be let go, or every later press would
+        //  be delivered to it instead of to what is under the pen.
+        if(event->type == SVGGUI_FINGERCANCEL && pressedWidget) {
+          Widget* stale = pressedWidget;
+          pressedWidget = NULL;
+          stale->sdlUserEvent(this, OUTSIDE_PRESSED, 0, event, NULL);
+        }
+        penDown = false;
+      }
       return res;
     }
   }
@@ -1718,6 +1732,15 @@ bool SvgGui::sendEvent(Window* win, Widget* widget, SDL_Event* event)
     }
   }
 
+  // A press somewhere else means the previous one never got its release (a cancelled pen stroke, a lost up event):
+  //  let it go, or this press would go to it as well and do nothing. Down is only sent for the primary pointer, so
+  //  a second finger pressed while the first is down comes through the multitouch path instead of here.
+  if(pressedWidget && event->type == SDL_FINGERDOWN
+      && !(widget && widget->isDescendantOf(pressedWidget))) {
+    Widget* stale = pressedWidget;
+    pressedWidget = NULL;  // cleared before the callback, so a handler sees a clean state
+    stale->sdlUserEvent(this, OUTSIDE_PRESSED, 0, event, widget);
+  }
   if(pressedWidget) {
     if(widget && widget->isDescendantOf(pressedWidget)) {
       bool accepted = false;
@@ -1766,6 +1789,7 @@ Rect SvgGui::layoutAndDraw(Painter* painter)
   closedWindowBounds = Rect();
   Rect screenRect = windows.front()->winBounds();  // for single window case
 
+  size_t baseidx = windows.size();
   size_t layoutidx = windows.size();
   while(layoutidx > 0) {
     Window* win = windows[--layoutidx];

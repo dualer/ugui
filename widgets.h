@@ -174,6 +174,8 @@ public:
   bool setValue(real val);
   void updateValue(real val);
   bool updateValueFromText(const char* s);
+  // take over text the user typed but did not commit with Enter
+  void commitText();
   void setLimits(real min, real max) { m_min = min; m_max = max; }
   const char* typeName() const override { return "spinbox"; }
 
@@ -189,6 +191,14 @@ private:
   TextBox* spinboxText;
   Button* incBtn;
   Button* decBtn;
+
+  // A hand kept on an arrow walks the number along: |repeatDir| is the way it is walking (0: not held), and the timer is what
+  //  takes the steps while the arrow is held (see SpinBox::spinboxArrowEvent()).
+  bool spinboxArrowEvent(SvgGui* gui, SDL_Event* event, int dir);
+  int spinboxRepeat();
+  Timer* repeatTimer = NULL;
+  int repeatDir = 0;
+  int repeatCount = 0;
 };
 
 class Slider : public Widget
@@ -201,6 +211,9 @@ public:
   void updateValue(real value);
   real value() const { return sliderPos; }
   const char* typeName() const override { return "slider"; }
+  // a hand is on the handle (or on the slider, which puts the handle where it was pressed): what an animation of the value
+  //  (a replay's play button, say) should stand out of the way of while it lasts
+  bool isDragging() const { return dragging; }
 
   std::function<void(real value)> onValueChanged;
 
@@ -208,6 +221,7 @@ protected:
   real sliderPos;
   Widget* sliderBg;
   Widget* sliderHandle;
+  bool dragging = false;  // set while the handle is held, even when an enclosing container takes the press
 };
 
 class Splitter : public Widget
